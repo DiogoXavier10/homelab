@@ -1,0 +1,62 @@
+services:
+  db:
+    image: mariadb:10.11
+    container_name: nextcloud-db
+    restart: always
+    command: --transaction-isolation=READ-COMMITTED --binlog-format=ROW
+    volumes:
+      - nextcloud_db:/var/lib/mysql
+    environment:
+      - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD}
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD}
+      - MYSQL_DATABASE=${MYSQL_DATABASE}
+      - MYSQL_USER=${MYSQL_USER}
+
+  app:
+    image: nextcloud
+    container_name: nextcloud-app
+    restart: always
+    # Tailscale will proxy; you can remove host port 8080:
+    ports:
+      - 8080:80
+    depends_on:
+      - db
+    volumes:
+      - nextcloud_app:/var/www/html
+      - /mnt/nextcloud-data:/var/www/html/data
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+    environment:
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD}
+      - MYSQL_DATABASE=${MYSQL_DATABASE}
+      - MYSQL_USER=${MYSQL_USER}
+      - MYSQL_HOST=${MYSQL_HOST}
+      # If you turn on public Funnel later, set these (example):
+      # - OVERWRITEHOST=nextcloud-tail.ts.net
+      # - OVERWRITEPROTOCOL=https
+
+  tailscale-nextcloud:
+    image: tailscale/tailscale:latest
+    container_name: tailscale-nextcloud
+    # share netns with the Nextcloud app so 127.0.0.1:80 is Nextcloud
+    network_mode: "service:app"
+    depends_on:
+      - app
+    cap_add: [NET_ADMIN, NET_RAW]
+    volumes:
+      - ./tailscale:/var/lib/tailscale
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      - TS_AUTHKEY=${TS_AUTHKEY}   # put a reusable key in .env
+    command: >
+      sh -ceu '
+        test -n "${TS_AUTHKEY}" || { echo "ERROR: TS_AUTHKEY is empty"; exit 1; }
+        tailscaled --state=/var/lib/tailscale/tailscaled.state &
+        # keep the container running; we will configure via docker exec
+        sleep infinity
+      '
+    restart: unless-stopped
+
+volumes:
+  nextcloud_db:
+  nextcloud_app:

@@ -1,0 +1,62 @@
+services:
+  whisper:
+    image: rhasspy/wyoming-whisper
+    container_name: wyoming-whisper
+    ports:
+      - "10300:10300"
+    volumes:
+      - ./whisperdata:/data
+    command: --model tiny-int8 --language en
+    restart: unless-stopped
+    gpus: all
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+
+  piper:
+    image: rhasspy/wyoming-piper
+    container_name: wyoming-piper
+    ports:
+      - "10200:10200"
+    volumes:
+      - ./piperdata:/data
+    command: --voice en_US-lessac-medium
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+    restart: unless-stopped
+
+  openwakeword:
+    image: rhasspy/wyoming-openwakeword
+    container_name: wyoming-openwakeword
+    ports:
+      - "10400:10400"
+    volumes:
+      - ./openwakeword:/custom
+    command: --custom-model-dir /custom --preload-model hey_wendy
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama
+    container_name: ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama:/root/.ollama
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+    restart: unless-stopped
+
+    # Enable GPU access
+    gpus: all
+
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+    command: serve & ollama run mistral:7b
+
+volumes:
+  whisperdata:
+  piperdata:
+  ollama:

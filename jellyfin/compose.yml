@@ -1,0 +1,47 @@
+services:
+  jellyfin:
+    image: lscr.io/linuxserver/jellyfin
+    container_name: jellyfin
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/Lisbon
+      - NVIDIA_VISIBLE_DEVICES=all
+    volumes:
+      - ./config:/config
+      - /mnt/media/:/data
+    # Do NOT expose ports when using the Tailscale sidecar
+    ports:
+      - 8096:8096
+      - 8920:8920
+    restart: unless-stopped
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  tailscale-jellyfin:
+    image: tailscale/tailscale:latest
+    container_name: tailscale-jellyfin
+    depends_on:
+      - jellyfin
+    network_mode: "service:jellyfin"
+    cap_add: [NET_ADMIN, NET_RAW]
+    volumes:
+      - ./tailscale:/var/lib/tailscale
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      - TS_AUTHKEY=${TS_AUTHKEY}
+    command: >
+      sh -ceu '
+        test -n "${TS_AUTHKEY}" || { echo "ERROR: TS_AUTHKEY is empty"; exit 1; }
+        tailscaled --state=/var/lib/tailscale/tailscaled.state &
+        # keep the container running; we will configure via docker exec
+        sleep infinity
+      '
+    restart: unless-stopped
