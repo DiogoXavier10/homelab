@@ -1,0 +1,203 @@
+networks:
+  servarrnetwork:
+    name: servarrnetwork
+
+services:
+
+  # ---- VPN GATEWAY FOR PROWLARR (publishes 9696 to LAN) ----
+  gluetun:
+    image: qmcgaw/gluetun
+    container_name: gluetun
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    networks:
+      - servarrnetwork
+    ports:
+      - 9696:9696/tcp            # expose Prowlarr via Gluetun
+    volumes:
+      - ./gluetun:/gluetun
+    env_file:
+      - .env                     # keep your provider creds here
+    environment:
+      - FIREWALL_INPUT_PORTS=9696
+      - FIREWALL_OUTBOUND_SUBNETS=${FIREWALL_OUTBOUND_SUBNETS:-}
+    healthcheck:
+      test: ping -c 1 www.google.com || exit 1
+      interval: 20s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
+
+  # ---- PROWLARR (shares Gluetun netns; no own ports) ----
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ./prowlarr/config:/config
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+    depends_on:
+      gluetun:
+        condition: service_healthy
+    network_mode: "service:gluetun"
+    restart: unless-stopped
+
+  # ---- OTHER *arr APPS (LAN ports published) ----
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ./sonarr/config:/config
+      - /mnt/media:/data
+    ports:
+      - 8989:8989
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+    networks:
+      - servarrnetwork
+    restart: unless-stopped
+
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ./radarr/config:/config
+      - /mnt/media:/data
+    ports:
+      - 7878:7878
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+    networks:
+      - servarrnetwork
+    restart: unless-stopped
+
+  lidarr:
+    image: lscr.io/linuxserver/lidarr:latest
+    container_name: lidarr
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ./lidarr/config:/config
+      - /mnt/media:/data
+    ports:
+      - 8686:8686
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+    networks:
+      - servarrnetwork
+    restart: unless-stopped
+
+  bazarr:
+    image: lscr.io/linuxserver/bazarr:latest
+    container_name: bazarr
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ./bazar/config:/config
+      - /mnt/media:/data
+    ports:
+      - 6767:6767
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+    networks:
+      - servarrnetwork
+    restart: unless-stopped
+
+  jellyseerr:
+    image: fallenbagel/jellyseerr:latest
+    container_name: jellyseerr
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+      - BASE_PATH=/jellyseerr        # for path routing via Caddy/Tailscale
+    volumes:
+      - ./jellyseerr/config:/app/config
+    ports:
+      - 5055:5055
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+    networks:
+      - servarrnetwork
+    restart: unless-stopped
+
+  # ---- CADDY (path routing on :9000 inside its netns) ----
+  caddy-proxy:
+    image: caddy:2
+    container_name: caddy-proxy
+    networks:
+      - servarrnetwork
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    environment:
+      - PROXY_USER=${PROXY_USER:-}
+      - PROXY_PASS_BCRYPT=${PROXY_PASS_BCRYPT:-}
+    restart: unless-stopped
+
+  tailscale-servarr:
+    image: tailscale/tailscale:latest
+    container_name: tailscale-servarr
+    network_mode: "service:caddy-proxy"
+    depends_on:
+      - caddy-proxy
+    cap_add: [ NET_ADMIN, NET_RAW ]
+    volumes:
+      - ./tailscale:/var/lib/tailscale
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      - TS_AUTHKEY=${TS_AUTHKEY}
+    command: >
+      sh -ceu '
+        test -n "${TS_AUTHKEY}" || { echo "ERROR: TS_AUTHKEY is empty"; exit 1; }
+        tailscaled --state=/var/lib/tailscale/tailscaled.state &
+        # keep the container running; we will configure via docker exec
+        sleep infinity
+      '
+    restart: unless-stopped
+
+  tailscale-jellyseerr:
+    image: tailscale/tailscale
+    container_name: tailscale-jellyseerr
+    environment:
+      - TS_AUTHKEY=${TS_AUTHKEY_JELLY}
+    volumes:
+      - ./tailscale-jellyseerr:/var/lib/tailscale
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    network_mode: "service:jellyseerr"  # shares netns, so 127.0.0.1 hits Jellyseerr
+    depends_on:
+      - jellyseerr
+    command: >
+      sh -ceu '
+        test -n "${TS_AUTHKEY}" || { echo "ERROR: TS_AUTHKEY is empty"; exit 1; }
+        tailscaled --state=/var/lib/tailscale/tailscaled.state &
+        # keep the container running; we will configure via docker exec
+        sleep infinity
+      '
+    restart: unless-stopped
+      
